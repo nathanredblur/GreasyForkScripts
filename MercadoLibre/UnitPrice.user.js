@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         MercadoLibre - Unit Price Comparison
 // @namespace    http://tampermonkey.net/
-// @version      1.1
+// @version      1.2
 // @description  Shows the price per 100 g, 100 ml, metre or unit of each result and compares them in a sortable table
 // @author       @NathaRedblur
 // @match        https://*.mercadolibre.com.co/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=mercadolibre.com.co
 // @noframes
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
 // @supportURL   https://github.com/nathanredblur/GreasyForkScripts
 // @updateURL    https://github.com/nathanredblur/GreasyForkScripts/raw/main/MercadoLibre/UnitPrice.user.js
 // @downloadURL  https://github.com/nathanredblur/GreasyForkScripts/raw/main/MercadoLibre/UnitPrice.user.js
@@ -38,7 +39,9 @@
   defineUnit('volume', 3785.41, 'gal galon galones');
   defineUnit('length', 1, 'm mt mts metro metros');
 
-  const UNIT = `(?:${Object.keys(UNITS).sort((a, b) => b.length - a.length).join('|')})(?![a-z0-9])`;
+  const UNIT = `(?:${Object.keys(UNITS)
+    .sort((a, b) => b.length - a.length)
+    .join('|')})(?![a-z0-9])`;
   const COUNT_NOUN =
     '(?:units?|unidades|unidad|unids?|unds?|uds?|un|u|piezas?|pzas?|pzs?|capsulas?|caps|tabletas?|' +
     'tabs?|pastillas?|comprimidos?|gomitas?|sobres?|sachets?|bolsitas?|panales|toallitas|' +
@@ -102,7 +105,14 @@
       const amount = parseNumber(match[2], factor) * factor * times;
       if (!(amount > 0)) continue;
       const isExact = !isOunce && match[3] !== 'floz';
-      sizes.push({ family, amount, times, isExact, start: match.index, end: match.index + match[0].length });
+      sizes.push({
+        family,
+        amount,
+        times,
+        isExact,
+        start: match.index,
+        end: match.index + match[0].length,
+      });
     }
     return sizes;
   }
@@ -199,23 +209,26 @@
   // ---------- Reading products from the page ----------
 
   const CARD_SELECTOR = '.ui-search-layout__item';
-  const OVERRIDES_KEY = 'tm-unit-price-contents';
+  // Userscript storage instead of localStorage: MercadoLibre spreads its listings over several
+  // subdomains and all of them must share the saved pages.
+  const OVERRIDES_KEY = 'contents';
+  const PAGES_KEY = 'pages';
 
-  function loadOverrides() {
-    try {
-      return JSON.parse(localStorage.getItem(OVERRIDES_KEY)) || {};
-    } catch (error) {
-      console.warn('[UnitPrice] Ignoring unreadable saved contents:', error);
-      return {};
-    }
+  let overrides = GM_getValue(OVERRIDES_KEY, {});
+  // page id -> { label, savedAt, products }
+  let savedPages = GM_getValue(PAGES_KEY, {});
+
+  // Another tab may have written since the last read.
+  function reloadStorage() {
+    overrides = GM_getValue(OVERRIDES_KEY, {});
+    savedPages = GM_getValue(PAGES_KEY, {});
   }
 
-  const overrides = loadOverrides();
-
   function saveOverride(key, text) {
+    reloadStorage();
     if (text) overrides[key] = text;
     else delete overrides[key];
-    localStorage.setItem(OVERRIDES_KEY, JSON.stringify(overrides));
+    GM_setValue(OVERRIDES_KEY, overrides);
   }
 
   function readPrice(root) {
@@ -249,6 +262,13 @@
       .join(' · ');
   }
 
+  function withContent(product) {
+    const isEdited = product.key in overrides;
+    const content = parseContent(overrides[product.key] || product.title);
+    if (isEdited && content) content.doubtful = false;
+    return { ...product, content, isEdited };
+  }
+
   function readCard(card) {
     const link = card.querySelector('a.poly-component__title, .poly-component__title a');
     const price = readPrice(card);
@@ -256,17 +276,14 @@
     const title = link.textContent.trim();
     const key = productKey(link.href, title);
     const image = card.querySelector('.poly-component__picture');
-    const product = {
+    const product = withContent({
       key,
       title,
       price,
       href: link.href,
       image: image?.currentSrc || image?.src || '',
       notes: readNotes(card),
-      content: parseContent(overrides[key] || title),
-      isEdited: key in overrides,
-    };
-    if (product.isEdited && product.content) product.content.doubtful = false;
+    });
 
     const other = card.querySelector('a.poly-buy-box__alternative-option');
     const otherPrice = other ? readPrice(other) : 0;
@@ -275,9 +292,55 @@
     return [product, { ...product, price: otherPrice, href: other.href, notes }];
   }
 
+  // ---------- Saved pages ----------
+
+  const pageId = () => location.origin + location.pathname + location.search;
+
+  function pageLabel() {
+    const search = document.querySelector('h1')?.textContent.trim() || document.title;
+    const page = document.querySelector('.andes-pagination__button--current')?.textContent.trim();
+    return page ? `${search}, page ${page}` : search;
+  }
+
+  function toggleCurrentPage() {
+    reloadStorage();
+    const id = pageId();
+    if (savedPages[id]) {
+      delete savedPages[id];
+    } else {
+      const products = readEntries().flatMap(entry => entry.products);
+      savedPages[id] = { label: pageLabel(), savedAt: Date.now(), products };
+    }
+    GM_setValue(PAGES_KEY, savedPages);
+    refresh();
+  }
+
+  // The current page is left out because its live products are already in the table.
+  // Contents are worked out again so that corrections also reach saved products.
+  function savedProducts() {
+    return Object.entries(savedPages)
+      .filter(([id]) => id !== pageId())
+      .flatMap(([, page]) => {
+        const date = new Date(page.savedAt).toLocaleDateString('en', {
+          month: 'short',
+          day: 'numeric',
+        });
+        return page.products.map(product =>
+          withContent({ ...product, source: `Saved ${date} from "${page.label}"` })
+        );
+      });
+  }
+
   // ---------- State ----------
 
-  const state = { products: [], view: '', sort: 'unit', ascending: true, filter: '', hidden: new Set() };
+  const state = {
+    products: [],
+    view: '',
+    sort: 'unit',
+    ascending: true,
+    filter: '',
+    hidden: new Set(),
+  };
   const rowId = product => `${product.key}|${product.price}`;
 
   function cheapestUnitPrice(products) {
@@ -289,11 +352,16 @@
   }
 
   function plain(text) {
-    return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    return text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
   }
 
   function visibleProducts() {
-    const words = plain(state.filter).split(/\s+/).filter(word => word && word !== '-');
+    const words = plain(state.filter)
+      .split(/\s+/)
+      .filter(word => word && word !== '-');
     const matches = product => {
       const text = plain(`${product.title} ${product.notes}`);
       return words.every(word =>
@@ -329,9 +397,11 @@
     * { box-sizing: border-box; font-family: "Proxima Nova", -apple-system, Roboto, Arial, sans-serif; }
     [hidden] { display: none !important; }
     button { cursor: pointer; }
-    .open { position: fixed; right: 20px; bottom: 20px; z-index: 9999; border: 0; border-radius: 24px;
-      padding: 12px 18px; background: #3483fa; color: #fff; font-size: 14px; font-weight: 600;
-      box-shadow: 0 2px 10px #0004; }
+    .floating { position: fixed; right: 20px; bottom: 20px; z-index: 9999; display: flex; gap: 8px; }
+    .floating button { border: 0; border-radius: 24px; padding: 12px 18px; background: #3483fa;
+      color: #fff; font-size: 14px; font-weight: 600; box-shadow: 0 2px 10px #0004; }
+    .floating .save { background: #fff; color: #2968c8; }
+    .floating .save[aria-pressed="true"] { color: #00803c; }
     dialog { width: min(1080px, 94vw); height: 88vh; padding: 0; border: 0; border-radius: 8px;
       color: #333; background: #fff; font-size: 14px; }
     dialog[open] { display: flex; flex-direction: column; }
@@ -368,6 +438,8 @@
   const host = el('div', { id: 'tm-unit-price' });
   const shadow = host.attachShadow({ mode: 'open' });
   const openButton = el('button', { className: 'open', type: 'button' });
+  const saveButton = el('button', { className: 'save', type: 'button' });
+  const floating = el('div', { className: 'floating' }, saveButton, openButton);
   const filterInput = el('input', {
     type: 'search',
     placeholder: 'Filter: crema -ojos (a dash excludes)',
@@ -375,14 +447,23 @@
   });
   const viewSelect = el('select', { ariaLabel: 'Compare by' });
   const restoreButton = el('button', { className: 'plain', type: 'button' });
+  const clearButton = el('button', { className: 'plain', type: 'button' });
   const closeButton = el('button', { className: 'plain', type: 'button', textContent: 'Close' });
   const headRow = el('tr');
   const tableBody = el('tbody');
   const dialog = el(
     'dialog',
     { ariaLabel: 'Unit price comparison' },
-    el('header', {}, el('h2', { textContent: 'Unit price' }), filterInput, viewSelect,
-      restoreButton, closeButton),
+    el(
+      'header',
+      {},
+      el('h2', { textContent: 'Unit price' }),
+      filterInput,
+      viewSelect,
+      restoreButton,
+      clearButton,
+      closeButton
+    ),
     el('div', { className: 'scroll' }, el('table', {}, el('thead', {}, headRow), tableBody)),
     el('footer', {
       textContent:
@@ -390,7 +471,7 @@
         'Leave empty to use the title again. Prices exclude coupons and shipping.',
     })
   );
-  shadow.append(el('style', { textContent: CSS }), openButton, dialog);
+  shadow.append(el('style', { textContent: CSS }), floating, dialog);
 
   function renderHead() {
     const columns = [
@@ -438,15 +519,19 @@
       refresh();
     });
     const cell = el('td', {}, input);
-    if (isDoubtful) cell.append(el('small', { className: 'warn', textContent: 'Uncertain, check it' }));
+    if (isDoubtful)
+      cell.append(el('small', { className: 'warn', textContent: 'Uncertain, check it' }));
     return cell;
   }
 
   function unitCell(product, cheapest) {
     const value = unitPrice(product, state.view);
     if (value === null) return el('td', { className: 'num', textContent: '—' });
-    const cell = el('td', { className: 'num' },
-      el('span', { className: 'unit', textContent: formatMoney(value) }));
+    const cell = el(
+      'td',
+      { className: 'num' },
+      el('span', { className: 'unit', textContent: formatMoney(value) })
+    );
     if (cheapest !== null) {
       const percent = Math.round((value / cheapest - 1) * 100);
       const text = value === cheapest ? 'Cheapest' : `${percent < 0 ? '' : '+'}${percent} %`;
@@ -473,12 +558,18 @@
       rel: 'noopener',
       textContent: product.title,
     });
+    const titleCell = el('td', {}, link, el('small', { textContent: product.notes }));
+    if (product.source) titleCell.append(el('small', { textContent: product.source }));
     const isBest = cheapest !== null && unitPrice(product, state.view) === cheapest;
     return el(
       'tr',
       { className: isBest && !product.content.doubtful ? 'best' : '' },
-      el('td', {}, product.image ? el('img', { src: product.image, alt: '', loading: 'lazy' }) : ''),
-      el('td', {}, link, el('small', { textContent: product.notes })),
+      el(
+        'td',
+        {},
+        product.image ? el('img', { src: product.image, alt: '', loading: 'lazy' }) : ''
+      ),
+      titleCell,
       el('td', { className: 'num', textContent: formatMoney(product.price) }),
       contentCell(product),
       unitCell(product, cheapest),
@@ -547,21 +638,40 @@
 
   let lastSignature = '';
 
-  function refresh() {
-    if (!host.isConnected) document.body.append(host);
-    const entries = [...document.querySelectorAll(CARD_SELECTOR)]
+  function readEntries() {
+    return [...document.querySelectorAll(CARD_SELECTOR)]
       .map(card => ({ card, products: readCard(card) }))
       .filter(entry => entry.products.length > 0);
+  }
+
+  function renderPageButtons() {
+    const total = Object.keys(savedPages).length;
+    const isSaved = pageId() in savedPages;
+    saveButton.textContent = isSaved ? '✓ Page added' : '+ Add page';
+    saveButton.title = isSaved
+      ? 'Remove this page from the comparison'
+      : 'Keep these products to compare them with other pages and searches';
+    saveButton.ariaPressed = String(isSaved);
+    clearButton.textContent = `Clear ${total} saved ${total === 1 ? 'page' : 'pages'}`;
+    clearButton.hidden = total === 0;
+  }
+
+  function refresh() {
+    if (!host.isConnected) document.body.append(host);
+    reloadStorage();
+    const entries = readEntries();
     const unique = new Map();
-    for (const product of entries.flatMap(entry => entry.products)) {
+    const live = entries.flatMap(entry => entry.products);
+    for (const product of [...live, ...savedProducts()]) {
       if (!unique.has(rowId(product))) unique.set(rowId(product), product);
     }
     state.products = [...unique.values()];
-    openButton.hidden = state.products.length === 0;
+    floating.hidden = live.length === 0;
+    renderPageButtons();
 
     // Rebuilding the table only when the data changes keeps the user's focus while editing.
     const signature = JSON.stringify([
-      state.products.map(p => [rowId(p), p.title, p.notes]),
+      state.products.map(p => [rowId(p), p.title, p.notes, p.source]),
       overrides,
     ]);
     if (signature !== lastSignature) {
@@ -574,7 +684,14 @@
     for (const { card, products } of entries) renderBadge(card, products[0], cheapest);
   }
 
+  saveButton.addEventListener('click', toggleCurrentPage);
+  clearButton.addEventListener('click', () => {
+    savedPages = {};
+    GM_setValue(PAGES_KEY, savedPages);
+    refresh();
+  });
   openButton.addEventListener('click', () => {
+    refresh();
     renderTable();
     dialog.showModal();
   });
