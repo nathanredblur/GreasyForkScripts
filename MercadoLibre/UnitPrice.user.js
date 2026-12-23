@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         MercadoLibre - Comparador de precio por unidad de medida
+// @name         MercadoLibre - Unit Price Comparison
 // @namespace    http://tampermonkey.net/
-// @version      1.0
-// @description  Calcula el precio por 100 g, 100 ml, metro o unidad de cada resultado y los compara en una tabla ordenable
+// @version      1.1
+// @description  Shows the price per 100 g, 100 ml, metre or unit of each result and compares them in a sortable table
 // @author       @NathaRedblur
 // @match        https://*.mercadolibre.com.co/*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=mercadolibre.com.co
@@ -40,7 +40,7 @@
 
   const UNIT = `(?:${Object.keys(UNITS).sort((a, b) => b.length - a.length).join('|')})(?![a-z0-9])`;
   const COUNT_NOUN =
-    '(?:unidades|unidad|unids?|unds?|uds?|un|u|piezas?|pzas?|pzs?|capsulas?|caps|tabletas?|' +
+    '(?:units?|unidades|unidad|unids?|unds?|uds?|un|u|piezas?|pzas?|pzs?|capsulas?|caps|tabletas?|' +
     'tabs?|pastillas?|comprimidos?|gomitas?|sobres?|sachets?|bolsitas?|panales|toallitas|' +
     'toallas|panitos|rollos?|frascos?|botellas?|latas?|barras?|jabones|cuchillas|pilas)(?![a-z0-9])';
   const TIMES = '(?:x|×|\\*)';
@@ -156,11 +156,11 @@
   // ---------- Views: what the products are compared by ----------
 
   const VIEWS = {
-    content: { label: 'Peso y volumen (1 g ≈ 1 ml)', per: 100, unit: '100 g/ml' },
-    mass: { label: 'Peso', per: 100, unit: '100 g' },
-    volume: { label: 'Volumen', per: 100, unit: '100 ml' },
-    length: { label: 'Longitud', per: 1, unit: 'm' },
-    count: { label: 'Unidades', per: 1, unit: 'unidad' },
+    content: { label: 'Weight and volume (1 g ≈ 1 ml)', per: 100, unit: '100 g/ml' },
+    mass: { label: 'Weight', per: 100, unit: '100 g' },
+    volume: { label: 'Volume', per: 100, unit: '100 ml' },
+    length: { label: 'Length', per: 1, unit: 'm' },
+    count: { label: 'Units', per: 1, unit: 'unit' },
   };
 
   function amountIn(content, view) {
@@ -191,7 +191,7 @@
 
   function formatContent(content) {
     if (!content) return '';
-    if (!content.family) return `${content.count} unidades`;
+    if (!content.family) return `${content.count} units`;
     const unit = { mass: 'g', volume: 'ml', length: 'm' }[content.family];
     return `${Number(content.amount.toFixed(1))} ${unit}`;
   }
@@ -205,7 +205,7 @@
     try {
       return JSON.parse(localStorage.getItem(OVERRIDES_KEY)) || {};
     } catch (error) {
-      console.warn('[UnitPrice] Contenidos guardados ilegibles, se ignoran:', error);
+      console.warn('[UnitPrice] Ignoring unreadable saved contents:', error);
       return {};
     }
   }
@@ -271,7 +271,7 @@
     const other = card.querySelector('a.poly-buy-box__alternative-option');
     const otherPrice = other ? readPrice(other) : 0;
     if (!otherPrice) return [product];
-    const notes = ['Otra opción de compra', readNotes(other)].filter(Boolean).join(' · ');
+    const notes = ['Other buying option', readNotes(other)].filter(Boolean).join(' · ');
     return [product, { ...product, price: otherPrice, href: other.href, notes }];
   }
 
@@ -370,24 +370,24 @@
   const openButton = el('button', { className: 'open', type: 'button' });
   const filterInput = el('input', {
     type: 'search',
-    placeholder: 'Filtrar: crema -ojos (el guion excluye)',
-    ariaLabel: 'Filtrar productos',
+    placeholder: 'Filter: crema -ojos (a dash excludes)',
+    ariaLabel: 'Filter products',
   });
-  const viewSelect = el('select', { ariaLabel: 'Comparar por' });
+  const viewSelect = el('select', { ariaLabel: 'Compare by' });
   const restoreButton = el('button', { className: 'plain', type: 'button' });
-  const closeButton = el('button', { className: 'plain', type: 'button', textContent: 'Cerrar' });
+  const closeButton = el('button', { className: 'plain', type: 'button', textContent: 'Close' });
   const headRow = el('tr');
   const tableBody = el('tbody');
   const dialog = el(
     'dialog',
-    { ariaLabel: 'Comparador de precio por unidad de medida' },
-    el('header', {}, el('h2', { textContent: 'Precio por medida' }), filterInput, viewSelect,
+    { ariaLabel: 'Unit price comparison' },
+    el('header', {}, el('h2', { textContent: 'Unit price' }), filterInput, viewSelect,
       restoreButton, closeButton),
     el('div', { className: 'scroll' }, el('table', {}, el('thead', {}, headRow), tableBody)),
     el('footer', {
       textContent:
-        'El contenido se lee del título y se puede corregir: "454 g", "2 x 355 ml", "30 unidades". ' +
-        'Vacío vuelve al valor del título. Los precios no incluyen cupones ni envío.',
+        'Contents are read from the title and can be corrected: "454 g", "2 x 355 ml", "30 units". ' +
+        'Leave empty to use the title again. Prices exclude coupons and shipping.',
     })
   );
   shadow.append(el('style', { textContent: CSS }), openButton, dialog);
@@ -395,10 +395,10 @@
   function renderHead() {
     const columns = [
       [null, ''],
-      ['title', 'Producto'],
-      ['price', 'Precio'],
-      ['amount', 'Contenido'],
-      ['unit', `Precio por ${VIEWS[state.view]?.unit || 'medida'}`],
+      ['title', 'Product'],
+      ['price', 'Price'],
+      ['amount', 'Contents'],
+      ['unit', `Price per ${VIEWS[state.view]?.unit || 'unit'}`],
       [null, ''],
     ];
     headRow.replaceChildren(
@@ -423,22 +423,22 @@
     const isDoubtful = Boolean(content?.doubtful);
     const input = el('input', {
       value: isEdited ? overrides[product.key] : formatContent(content),
-      placeholder: 'ej. 250 ml',
-      ariaLabel: `Contenido de ${product.title}`,
+      placeholder: 'e.g. 250 ml',
+      ariaLabel: `Contents of ${product.title}`,
       className: isEdited ? 'edited' : isDoubtful ? 'doubtful' : '',
     });
     input.addEventListener('change', () => {
       const text = input.value.trim();
       if (text && !parseContent(text)) {
         input.className = 'invalid';
-        input.title = 'No se entiende la medida. Usa, por ejemplo, "250 ml" o "2 x 100 g".';
+        input.title = 'Unknown measure. Try "250 ml" or "2 x 100 g".';
         return;
       }
       saveOverride(product.key, text);
       refresh();
     });
     const cell = el('td', {}, input);
-    if (isDoubtful) cell.append(el('small', { className: 'warn', textContent: 'Dudoso, revísalo' }));
+    if (isDoubtful) cell.append(el('small', { className: 'warn', textContent: 'Uncertain, check it' }));
     return cell;
   }
 
@@ -449,7 +449,7 @@
       el('span', { className: 'unit', textContent: formatMoney(value) }));
     if (cheapest !== null) {
       const percent = Math.round((value / cheapest - 1) * 100);
-      const text = value === cheapest ? 'Más económico' : `${percent < 0 ? '' : '+'}${percent} %`;
+      const text = value === cheapest ? 'Cheapest' : `${percent < 0 ? '' : '+'}${percent} %`;
       cell.append(el('small', { className: 'diff', textContent: text }));
     }
     return cell;
@@ -460,8 +460,8 @@
       className: 'plain',
       type: 'button',
       textContent: '✕',
-      title: 'Quitar de la comparación',
-      ariaLabel: `Quitar ${product.title} de la comparación`,
+      title: 'Remove from comparison',
+      ariaLabel: `Remove ${product.title} from comparison`,
     });
     hideButton.addEventListener('click', () => {
       state.hidden.add(rowId(product));
@@ -492,10 +492,10 @@
     renderHead();
     tableBody.replaceChildren(...products.map(product => productRow(product, cheapest)));
     if (!products.length) {
-      const text = 'Ningún producto coincide con el filtro.';
+      const text = 'No products match the filter.';
       tableBody.append(el('tr', {}, el('td', { colSpan: 6, textContent: text })));
     }
-    restoreButton.textContent = `Restaurar ${state.hidden.size} quitados`;
+    restoreButton.textContent = `Restore ${state.hidden.size} removed`;
     restoreButton.hidden = state.hidden.size === 0;
   }
 
@@ -520,8 +520,8 @@
   function badgeText(content, product) {
     if (!content) return '';
     const view = content.family || 'count';
-    const mark = content.doubtful ? ' (dudoso)' : '';
-    return `${formatMoney(unitPrice(product, view))} por ${VIEWS[view].unit}${mark}`;
+    const mark = content.doubtful ? ' (uncertain)' : '';
+    return `${formatMoney(unitPrice(product, view))} per ${VIEWS[view].unit}${mark}`;
   }
 
   function renderBadge(card, product, cheapest) {
@@ -566,7 +566,7 @@
     ]);
     if (signature !== lastSignature) {
       lastSignature = signature;
-      openButton.textContent = `⚖ Comparar por medida (${state.products.length})`;
+      openButton.textContent = `⚖ Compare unit prices (${state.products.length})`;
       renderViews();
       if (dialog.open) renderTable();
     }
